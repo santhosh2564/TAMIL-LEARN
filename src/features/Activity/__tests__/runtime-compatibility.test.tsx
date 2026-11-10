@@ -78,10 +78,10 @@ describe('Runtime Compatibility Check', () => {
 
     // Verify accurate counts based on actual runtime results
     expect(categoryStats['picture-recognition']).toBe(152);
-    expect(categoryStats['spelling-choice']).toBe(214);
+    expect(categoryStats['spelling-choice']).toBe(211);
     expect(categoryStats['meaning-match']).toBe(191);
     expect(categoryStats['context-choice']).toBe(130);
-    expect(categoryStats['arrange-word']).toBe(385);
+    expect(categoryStats['arrange-word']).toBe(388);
     expect(categoryStats['word-completion']).toBe(106);
   });
 

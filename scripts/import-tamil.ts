@@ -9,17 +9,16 @@ import {
   TamilCurriculumManifest,
   TamilModuleManifest
 } from '../src/types';
-import { extractSourceId } from '../src/engine/assets/sourceIdExtractor';
 import { ingestTamilImages } from './ingest-tamil-images';
+import { getTamilContentOverrides, ContentOverride } from './tamil-content-overrides';
 
 const require = createRequire(import.meta.url);
 const xlsx = require('xlsx');
 
-const WORKBOOK_FILE = fs.existsSync(path.resolve('Tamil_Fresh_Source_Word_List_FINAL_1059_Allocated_40Days.xlsx'))
-  ? path.resolve('Tamil_Fresh_Source_Word_List_FINAL_1059_Allocated_40Days.xlsx')
-  : (fs.existsSync(path.resolve('Tamil_Fresh_Source_Word_List_FINAL_1059 (1).xlsx'))
-    ? path.resolve('Tamil_Fresh_Source_Word_List_FINAL_1059 (1).xlsx')
-    : path.resolve('Tamil_Fresh_Source_Word_List_FINAL_1059.xlsx'));
+// Primary Authoritative Workbook and Fallbacks
+const AUTHORITATIVE_WORKBOOK_PATH = path.resolve('updatedexcelfilesheettamilquestionscorrectedonepi/Tamil_8_Weekly_Modules_Master_Allocation_1178_updated with corrections.xlsx');
+const FALLBACK_WORKBOOK_PATH = path.resolve('Tamil_8_Weekly_Modules_Master_Allocation_1178_updated with corrections.xlsx');
+const ALLOCATION_WORKBOOK_PATH = path.resolve('Tamil_Fresh_Source_Word_List_FINAL_1059_Allocated_40Days.xlsx');
 
 const OUT_DIR = path.resolve('src/content/class-3/tamil');
 const EXISTING_ACTIVITIES_FILE = path.join(OUT_DIR, 'activities.json');
@@ -132,7 +131,7 @@ function splitDelimited(str?: string): string[] {
 
 export function normalizeRecord(
   rec: RawRecord,
-  availableImageIds: Set<string>,
+  availableImageIds: Set<string> = new Set(),
   manifest?: Record<string, unknown>
 ): Activity {
   const sourceId = (rec['Source ID'] || rec['Question ID'] || rec['FTS ID'] || `REC_${rec['Master Sequence']}`).trim().toUpperCase();
@@ -161,7 +160,7 @@ export function normalizeRecord(
   const rawOptionsUnits = rec['Options / Units'];
   const tokens = splitDelimited(rawOptionsUnits);
 
-  // Apply targeted content fixes
+  // Apply targeted orthographic/lexical fixes on tokens if not using overrides
   if (sourceId === 'Q090') {
     const idx = tokens.indexOf('பதட்டம்');
     if (idx !== -1) tokens[idx] = 'பதற்றல்';
@@ -255,7 +254,7 @@ export function normalizeRecord(
     correctAnswer,
     learningObjective: `${rawActivity} recognition and practice for ${targetWord}`,
     source: {
-      workbook: 'Tamil_Fresh_Source_Word_List_FINAL_1059_Allocated_40Days.xlsx',
+      workbook: 'Tamil_8_Weekly_Modules_Master_Allocation_1178_updated with corrections.xlsx',
       questionId: (rec['Question ID'] || sourceId) as string,
       ftsId: (rec['FTS ID'] || (sourceId.startsWith('FTS') ? sourceId : undefined)) as string | undefined,
       originalActivity: rawActivity
@@ -319,12 +318,52 @@ export function importTamilContent() {
     if (m) availableImageIds.add(m[1].toUpperCase());
   }
 
-  // Step 2: Load workbook
-  console.log('Loading Tamil dataset with main source workbook:', WORKBOOK_FILE);
-  if (!fs.existsSync(WORKBOOK_FILE)) {
-    throw new Error(`Main source workbook not found at ${WORKBOOK_FILE}`);
+  // Step 2: Resolve Authoritative Workbook
+  const mainWorkbookPath = fs.existsSync(AUTHORITATIVE_WORKBOOK_PATH)
+    ? AUTHORITATIVE_WORKBOOK_PATH
+    : (fs.existsSync(FALLBACK_WORKBOOK_PATH) ? FALLBACK_WORKBOOK_PATH : null);
+
+  if (!mainWorkbookPath) {
+    throw new Error(
+      `Authoritative Tamil workbook not found! Looked for:\n  - ${AUTHORITATIVE_WORKBOOK_PATH}\n  - ${FALLBACK_WORKBOOK_PATH}\nRefusing to fall back to older workbooks.`
+    );
   }
 
+  console.log('Loading Tamil dataset from authoritative workbook:', mainWorkbookPath);
+  const wb = xlsx.readFile(mainWorkbookPath);
+  const masterSheet = wb.Sheets['Master Allocation'];
+  if (!masterSheet) {
+    throw new Error(`Master Allocation sheet not found in workbook ${mainWorkbookPath}`);
+  }
+
+  const masterRows: RawRecord[] = xlsx.utils.sheet_to_json(masterSheet);
+  console.log(`Total rows read from Master Allocation: ${masterRows.length}`);
+  if (masterRows.length !== 1178) {
+    console.warn(`WARNING: Expected 1,178 records, found ${masterRows.length}`);
+  }
+
+  // Step 3: Load allocation workbook (for 40-day allocation fields: Day, Day Number, Position in Day, Activity Group)
+  const allocMap = new Map<string, RawRecord>();
+  if (fs.existsSync(ALLOCATION_WORKBOOK_PATH)) {
+    console.log('Loading 40-day allocation mapping from:', ALLOCATION_WORKBOOK_PATH);
+    const allocWb = xlsx.readFile(ALLOCATION_WORKBOOK_PATH);
+    const allocSheet = allocWb.Sheets['Master Allocation'];
+    if (allocSheet) {
+      const allocRows: RawRecord[] = xlsx.utils.sheet_to_json(allocSheet);
+      for (const r of allocRows) {
+        const sid = (r['Source ID'] || r['Question ID'] || r['FTS ID'] || '').trim().toUpperCase();
+        if (sid) allocMap.set(sid, r);
+      }
+    }
+  } else {
+    console.warn('Allocation workbook not found at:', ALLOCATION_WORKBOOK_PATH);
+  }
+
+  // Step 4: Load explicit content overrides
+  const overridesMap = getTamilContentOverrides();
+  console.log(`Loaded ${overridesMap.size} explicit content overrides.`);
+
+  // Step 5: Read existing activities ONLY for verified image metadata preservation
   const existingActivitiesMap = new Map<string, Activity>();
   if (fs.existsSync(EXISTING_ACTIVITIES_FILE)) {
     try {
@@ -333,55 +372,68 @@ export function importTamilContent() {
         existingActivitiesMap.set(act.id.toUpperCase(), act);
       }
     } catch (e) {
-      console.warn('Could not read existing activities for overrides preservation:', e);
+      console.warn('Could not read existing activities for image preservation:', e);
     }
   }
 
-  const wb = xlsx.readFile(WORKBOOK_FILE);
-  const masterSheet = wb.Sheets['Master Allocation'];
-  if (!masterSheet) {
-    throw new Error(`Master Allocation sheet not found in workbook ${WORKBOOK_FILE}`);
-  }
-
-  const masterRows: RawRecord[] = xlsx.utils.sheet_to_json(masterSheet);
-  console.log(`Total rows read from Master Allocation: ${masterRows.length}`);
-
+  // Step 6: Process and normalize records with strict precedence:
+  // Precedence: Explicit Overrides > Updated Authoritative Workbook > Asset Metadata
   const allActivities: Activity[] = [];
   const moduleActivitiesMap = new Map<number, Activity[]>();
 
   for (let pos = 0; pos < masterRows.length; pos++) {
-    const row = masterRows[pos];
-    const normalized = normalizeRecord(row, availableImageIds, assetManifest);
+    const row = { ...masterRows[pos] };
+    const sid = (row['Source ID'] || row['Question ID'] || row['FTS ID'] || `REC_${row['Master Sequence']}`).trim().toUpperCase();
 
-    let finalActivity: Activity;
-    const sid = normalized.id.toUpperCase();
-    const existing = existingActivitiesMap.get(sid);
-
-    if (existing) {
-      // Preserve verified prompt, category, variant, options, template, and source overrides
-      finalActivity = {
-        ...existing,
-        module: normalized.module,
-        day: normalized.day,
-        metadata: {
-          ...existing.metadata,
-          positionInModule: normalized.metadata?.positionInModule ?? existing.metadata?.positionInModule,
-          positionInDay: normalized.metadata?.positionInDay ?? existing.metadata?.positionInDay,
-          dayNumber: normalized.metadata?.dayNumber ?? existing.metadata?.dayNumber,
-          activityGroup: normalized.metadata?.activityGroup ?? existing.metadata?.activityGroup,
-          masterSequence: normalized.metadata?.masterSequence ?? existing.metadata?.masterSequence
-        }
-      };
-    } else {
-      finalActivity = normalized;
+    // Merge 40-day allocation metadata
+    const alloc = allocMap.get(sid);
+    if (alloc) {
+      if (!row['Day'] && alloc['Day']) row['Day'] = alloc['Day'];
+      if (row['Day Number'] === undefined && alloc['Day Number'] !== undefined) row['Day Number'] = alloc['Day Number'];
+      if (row['Position in Day'] === undefined && alloc['Position in Day'] !== undefined) row['Position in Day'] = alloc['Position in Day'];
+      if (!row['Activity Group'] && alloc['Activity Group']) row['Activity Group'] = alloc['Activity Group'];
     }
 
-    const modNum = finalActivity.module || 1;
+    const normalized = normalizeRecord(row, availableImageIds, assetManifest);
+
+    // Preserve verified image assets and metadata from existing JSON if not present
+    const existing = existingActivitiesMap.get(sid);
+    if (existing) {
+      if (existing.image && !normalized.image) {
+        normalized.image = existing.image;
+        normalized.needsImage = existing.needsImage;
+      }
+      if (existing.metadata?.imageMeta && !normalized.metadata?.imageMeta) {
+        normalized.metadata.imageMeta = existing.metadata.imageMeta;
+      }
+    }
+
+    // Apply explicit override if defined
+    const override = overridesMap.get(sid);
+    if (override) {
+      if (override.prompt) normalized.prompt = override.prompt;
+      if (override.options) normalized.options = override.options;
+      if (override.units) normalized.units = override.units;
+      if (override.category) {
+        normalized.category = override.category;
+        normalized.variant = override.variant;
+      }
+      if (override.template) normalized.template = override.template;
+      if (override.correctAnswer) normalized.correctAnswer = override.correctAnswer;
+
+      normalized.source.divergesFromWorkbook = true;
+      normalized.source.divergentFields = override.divergentFields || ['options'];
+    } else {
+      delete (normalized.source as any).divergesFromWorkbook;
+      delete (normalized.source as any).divergentFields;
+    }
+
+    const modNum = normalized.module || 1;
     if (!moduleActivitiesMap.has(modNum)) {
       moduleActivitiesMap.set(modNum, []);
     }
-    moduleActivitiesMap.get(modNum)!.push(finalActivity);
-    allActivities.push(finalActivity);
+    moduleActivitiesMap.get(modNum)!.push(normalized);
+    allActivities.push(normalized);
   }
 
   // Sort allActivities by Master Sequence (1..1178) to preserve canonical order
@@ -506,7 +558,7 @@ export function importTamilContent() {
     subject: 'Tamil',
     language: 'ta-IN',
     version: '2.1.0',
-    sourceVersion: 'Tamil Fresh Source Word List Final 1059 Allocated 40 Days (Tamil_Fresh_Source_Word_List_FINAL_1059_Allocated_40Days.xlsx)',
+    sourceVersion: 'Tamil 8 Weekly Modules Master Allocation 1178 updated with corrections (Tamil_8_Weekly_Modules_Master_Allocation_1178_updated with corrections.xlsx)',
     generatedDate: new Date().toISOString(),
     activityCount: allActivities.length,
     totalActivities: allActivities.length,
