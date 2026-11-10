@@ -83,6 +83,16 @@ function WordCompletionOptionsMode({ activity, state, onSubmit, onNext, isEnglis
     ? (selectedOption ? activity.template.replace('_', selectedOption.label) : activity.template)
     : null;
 
+  const cleanedPrompt = useMemo(() => {
+    if (!activity.template || hasPromptBlank) return activity.prompt;
+    const escaped = activity.template.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    const stripped = activity.prompt.replace(new RegExp(`[:.]?\\s*${escaped}\\s*$`), '').trim();
+    if (stripped && !stripped.endsWith('.') && !stripped.endsWith('?') && !stripped.endsWith('!')) {
+      return stripped + '.';
+    }
+    return stripped || activity.prompt;
+  }, [activity.prompt, activity.template, hasPromptBlank]);
+
   return (
     <ActivityCard>
       {hasImage && assetRef && (
@@ -103,7 +113,7 @@ function WordCompletionOptionsMode({ activity, state, onSubmit, onNext, isEnglis
         </div>
       ) : (
         <div className="mb-6 text-center w-full">
-          <ActivityPrompt prompt={activity.prompt} />
+          <ActivityPrompt prompt={cleanedPrompt} />
         </div>
       )}
 

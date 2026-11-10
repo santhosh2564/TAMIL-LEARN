@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import * as XLSX from 'xlsx';
 import { Upload, Download, CheckCircle2, AlertCircle, X, FileSpreadsheet, RefreshCw, Building2 } from 'lucide-react';
 import { Button } from '../../../components/ui/Button';
 
@@ -48,7 +47,8 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleDownloadTemplate = () => {
+  const handleDownloadTemplate = async () => {
+    const XLSX = await import('xlsx');
     const activeSchool = schools.find((s) => s.id === selectedSchoolId) || schools[0];
     const defaultCode = activeSchool?.schoolCode || 'SCH001';
 
@@ -75,8 +75,9 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
     setSubmitSuccessCount(null);
 
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
+        const XLSX = await import('xlsx');
         const buffer = evt.target?.result;
         const wb = XLSX.read(buffer, { type: 'array' });
         const firstSheetName = wb.SheetNames[0];
@@ -344,27 +345,24 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setFilterMode('all')}
-                    className={`px-3 py-1 rounded-lg cursor-pointer ${
-                      filterMode === 'all' ? 'bg-surface-raised font-bold text-primary-700 shadow-xs' : 'text-text-muted'
-                    }`}
+                    className={`px-3 py-1 rounded-lg cursor-pointer ${filterMode === 'all' ? 'bg-surface-raised font-bold text-primary-700 shadow-xs' : 'text-text-muted'
+                      }`}
                   >
                     All ({rows.length})
                   </button>
                   <button
                     type="button"
                     onClick={() => setFilterMode('valid')}
-                    className={`px-3 py-1 rounded-lg cursor-pointer ${
-                      filterMode === 'valid' ? 'bg-surface-raised font-bold text-emerald-700 shadow-xs' : 'text-text-muted'
-                    }`}
+                    className={`px-3 py-1 rounded-lg cursor-pointer ${filterMode === 'valid' ? 'bg-surface-raised font-bold text-emerald-700 shadow-xs' : 'text-text-muted'
+                      }`}
                   >
                     Valid ({validRows.length})
                   </button>
                   <button
                     type="button"
                     onClick={() => setFilterMode('errors')}
-                    className={`px-3 py-1 rounded-lg cursor-pointer ${
-                      filterMode === 'errors' ? 'bg-surface-raised font-bold text-danger-700 shadow-xs' : 'text-text-muted'
-                    }`}
+                    className={`px-3 py-1 rounded-lg cursor-pointer ${filterMode === 'errors' ? 'bg-surface-raised font-bold text-danger-700 shadow-xs' : 'text-text-muted'
+                      }`}
                   >
                     Errors ({invalidRows.length})
                   </button>

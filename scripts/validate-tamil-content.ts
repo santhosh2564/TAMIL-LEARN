@@ -315,6 +315,9 @@ export function validateTamilContent(): ValidationSummary {
   let xlsxRuntimeDeps = 0;
   const srcFiles = fs.readdirSync('src', { recursive: true }) as string[];
   for (const sf of srcFiles) {
+    if (sf.includes('__tests__') || sf.endsWith('.test.ts') || sf.endsWith('.test.tsx')) {
+      continue;
+    }
     const full = path.join('src', sf);
     if (fs.statSync(full).isFile() && (sf.endsWith('.ts') || sf.endsWith('.tsx'))) {
       const code = fs.readFileSync(full, 'utf8');
